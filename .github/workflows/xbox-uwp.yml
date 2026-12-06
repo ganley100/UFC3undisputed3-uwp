@@ -1,0 +1,61 @@
+# Builds the three Xbox One games (xbox/) with clang-cl for the Jaguar CPU
+# and packs each as its own signed .appx. Download the artifact, then install
+# through Xbox Device Portal (see xbox/README.md).
+
+name: Xbox UWP games
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "xbox/**"
+      - ".github/workflows/xbox-uwp.yml"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # `uwp` selects MSVC's app-container libraries (lib\x64\store).
+      - name: MSVC environment (UWP)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+          uwp: true
+
+      - name: Toolchain
+        run: |
+          "C:\Program Files\LLVM\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
+
+      - name: Configure
+        run: cmake -S xbox -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang-cl
+
+      - name: Build
+        run: cmake --build build --verbose
+
+      - name: Check the programs are apps with no AVX2
+        run: |
+          foreach ($exe in "ufc3", "ufc3reborn", "ufcforever") {
+            $path = "build/$exe.exe"
+            dumpbin /headers $path | Select-String -Pattern "App Container"
+            # Jaguar has no AVX2/FMA: fail if any ymm integer op or FMA slipped in.
+            $asm = dumpbin /disasm $path
+            $bad = $asm | Select-String -Pattern "\bvfmadd|\bvpbroadcast|\bvpermd\b|\bvpgather|\bvpadd[bwdq]\s+ymm"
+            if ($bad) { $bad | Select-Object -First 10; throw "$exe.exe has AVX2/FMA instructions" }
+            Write-Host "$exe.exe: no AVX2/FMA"
+          }
+
+      - name: Package
+        run: ./xbox/package.ps1 -BuildDir build -Out out/appx -Version "1.0.${{ github.run_number }}.0"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ufc3mons-xbox-appx
+          path: out/appx
+          retention-days: 14
