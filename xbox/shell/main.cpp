@@ -144,12 +144,12 @@ void SetOneMsTimer() {
 
 void CheckCpu() {
   int r[4]{};
-  __cpuid(r, 0);
+  __cpuidex(r, 0, 0);  // (clang defines __cpuid as a macro)
   char vendor[13]{};
   std::memcpy(vendor + 0, &r[1], 4);
   std::memcpy(vendor + 4, &r[3], 4);
   std::memcpy(vendor + 8, &r[2], 4);
-  __cpuid(r, 1);
+  __cpuidex(r, 1, 0);
   const bool sse42 = r[2] & (1 << 20), avx = r[2] & (1 << 28), f16c = r[2] & (1 << 29);
   __cpuidex(r, 7, 0);
   const bool avx2 = r[1] & (1 << 5);
