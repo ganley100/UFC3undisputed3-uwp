@@ -54,6 +54,18 @@ reads. Whether Forever's files work with the 360 game hasn't been checked.
 5. Start the game. If you copied the files while it was open, press **A** to
    look again.
 
+### Getting default.xex without uploading the ISO again
+
+Building the game core needs only `default.xex` (the game's program, tens of
+MB), not the whole ISO. With the ISO in `D:\DevelopmentFiles\UFC3`, open
+UFC Undisputed 3 and press **X**. The app reads the ISO on the console and
+writes `D:\DevelopmentFiles\UFC3\xex\default.xex`. Download that one file
+from Device Portal > File explorer. The ISO stays on the Xbox, and the game
+reads its data from there.
+
+Keep `default.xex` private: don't commit it to this public repository or
+attach it to issues.
+
 The games also look in `E:\DevelopmentFiles\<folder>` and `E:\<folder>` (a
 USB drive) and in their own LocalState, in that order, after `D:`.
 

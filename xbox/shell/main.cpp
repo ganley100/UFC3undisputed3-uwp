@@ -20,6 +20,9 @@
 //      it shows what it found on the TV and in LocalState\ufc_boot.txt.
 //
 // Press A to look for the files again, for example after copying them.
+// Press X (with an ISO) to copy default.xex out of the ISO into
+// <folder>\xex\default.xex: the only file the game build needs, so the
+// multi-GB ISO never has to leave the console.
 //
 // Build-time settings (CMakeLists.txt): UFC_EDITION, UFC_TITLE, UFC_DATA_FOLDER.
 
@@ -49,6 +52,7 @@
 
 #include "font5x7.h"
 #include "ufc_core.h"
+#include "xdvdfs.h"
 #include "xbox_one_s.h"
 
 #ifndef UFC_EDITION
@@ -206,7 +210,92 @@ struct Found {
   std::wstring dir;    // the game folder
   std::wstring entry;  // the file the game starts from
   bool ps3 = false;    // a PS3 layout (EBOOT.BIN)
+
+  bool iso() const {
+    return entry.size() > 4 && _wcsicmp(entry.c_str() + entry.size() - 4, L".iso") == 0;
+  }
+  std::wstring xex_out() const { return dir + L"\\xex\\default.xex"; }
 };
+
+// --- copying default.xex out of the ISO --------------------------------------
+
+class FileReader : public xdvdfs::Reader {
+ public:
+  explicit FileReader(const std::wstring& path)
+      : h_(CreateFile2FromAppW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING,
+                               nullptr)) {}
+  ~FileReader() override {
+    if (ok()) CloseHandle(h_);
+  }
+  bool ok() const { return h_ != INVALID_HANDLE_VALUE; }
+  bool Read(uint64_t offset, void* buffer, size_t size) override {
+    LARGE_INTEGER at;
+    at.QuadPart = LONGLONG(offset);
+    if (!SetFilePointerEx(h_, at, nullptr, FILE_BEGIN)) return false;
+    auto* out = static_cast<uint8_t*>(buffer);
+    while (size) {
+      DWORD got = 0;
+      const DWORD want = DWORD(std::min<size_t>(size, 1u << 30));
+      if (!ReadFile(h_, out, want, &got, nullptr) || got == 0) return false;
+      out += got;
+      size -= got;
+    }
+    return true;
+  }
+
+ private:
+  HANDLE h_;
+};
+
+// Copies default.xex out of the ISO next to it, into <folder>\xex.
+bool CopyXexOutOfIso(const Found& f) {
+  FileReader reader(f.entry);
+  if (!reader.ok()) {
+    Say(kBad, Format("X      CANNOT OPEN THE ISO (ERROR %lu)", GetLastError()));
+    return false;
+  }
+  xdvdfs::Image image(reader);
+  if (!image.Open()) {
+    Say(kBad, "X      THIS ISO IS NOT AN XBOX 360 DISC IMAGE");
+    return false;
+  }
+  xdvdfs::Entry xex;
+  if (!image.Find("default.xex", xex)) {
+    Say(kBad, "X      NO default.xex IN THE ISO");
+    return false;
+  }
+  CreateDirectoryFromAppW((f.dir + L"\\xex").c_str(), nullptr);
+  const std::wstring tmp = f.xex_out() + L".part";
+  HANDLE out = CreateFile2FromAppW(tmp.c_str(), GENERIC_WRITE, 0, CREATE_ALWAYS, nullptr);
+  if (out == INVALID_HANDLE_VALUE) {
+    Say(kBad, Format("X      CANNOT WRITE %s (ERROR %lu)", Narrow(tmp).c_str(), GetLastError()));
+    return false;
+  }
+  std::vector<uint8_t> buf(4u << 20);
+  uint64_t done = 0;
+  bool ok = true;
+  while (ok && done < xex.size) {
+    const size_t n = size_t(std::min<uint64_t>(buf.size(), xex.size - done));
+    DWORD wrote = 0;
+    ok = reader.Read(xex.offset + done, buf.data(), n) &&
+         WriteFile(out, buf.data(), DWORD(n), &wrote, nullptr) && wrote == n;
+    done += n;
+  }
+  CloseHandle(out);
+  if (ok) {
+    DeleteFileFromAppW(f.xex_out().c_str());
+    ok = MoveFileFromAppW(tmp.c_str(), f.xex_out().c_str());
+  }
+  if (!ok) {
+    DeleteFileFromAppW(tmp.c_str());
+    Say(kBad, Format("X      COPY FAILED (ERROR %lu)", GetLastError()));
+    return false;
+  }
+  Say(kGood, Format("X      COPIED default.xex (%.1f MB) TO", xex.size / 1048576.0));
+  Say(kGood, "       " + Narrow(f.xex_out()));
+  Say(kWhite, "       DOWNLOAD THAT ONE FILE WITH DEVICE PORTAL FOR THE BUILD.");
+  return true;
+}
 
 // Where each game's files may be, best first. D:\DevelopmentFiles is the
 // place to put them; the others are fallbacks.
@@ -517,6 +606,14 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
       WriteReport();
       return false;
     }
+    found_ = f;
+    if (f.iso()) {
+      if (Exists(f.xex_out())) {
+        Say(kGood, "  default.xex ALREADY COPIED OUT: " + Narrow(f.xex_out()));
+      } else {
+        Say(kGold, "  PRESS X TO COPY default.xex OUT OF THE ISO (FOR THE BUILD)");
+      }
+    }
     if (kEdition == kUfcEditionForever && f.ps3) {
       Say(kWarn, "");
       Say(kWarn, "THIS IS THE PS3 LAYOUT (EBOOT.BIN). THE GAME CORE IS THE XBOX 360");
@@ -556,19 +653,35 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
     have_gpu_ = InitGpu(gpu_, window_);
     Scan();
 
-    bool a_was_down = false;
+    bool a_was_down = false, x_was_down = false;
     while (!closed_) {
       window_.Dispatcher().ProcessEvents(CoreProcessEventsOption::ProcessAllIfPresent);
-      bool a_down = false;
+      bool a_down = false, x_down = false;
       for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) {
         XINPUT_STATE st{};
         if (XInputGetState(i, &st) == ERROR_SUCCESS &&
             (st.Gamepad.wButtons & XINPUT_GAMEPAD_A)) {
           a_down = true;
         }
+        if (XInputGetState(i, &st) == ERROR_SUCCESS &&
+            (st.Gamepad.wButtons & XINPUT_GAMEPAD_X)) {
+          x_down = true;
+        }
       }
       if (a_down && !a_was_down) Scan();
       a_was_down = a_down;
+      if (x_down && !x_was_down && found_.iso()) {
+        Say(kWhite, "");
+        Say(kGold, "X      COPYING default.xex OUT OF THE ISO ...");
+        if (have_gpu_) {
+          DrawScreen();
+          Present(gpu_);
+        }
+        g_lines.pop_back();
+        CopyXexOutOfIso(found_);
+        WriteReport();
+      }
+      x_was_down = x_down;
       if (have_gpu_) {
         // Redraw the pixels only when the text changed (overlays drawn at full
         // rate cost OpenJam real frame time on the One S).
@@ -589,6 +702,7 @@ struct App : implements<App, IFrameworkViewSource, IFrameworkView> {
   bool have_gpu_ = false;
   Gpu gpu_;
   std::vector<Line> preflight_;
+  Found found_;
 };
 
 }  // namespace
